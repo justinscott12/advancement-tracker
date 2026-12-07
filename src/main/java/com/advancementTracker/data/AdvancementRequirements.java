@@ -278,5 +278,98 @@ public class AdvancementRequirements {
         missing.removeAll(data.getKilledMobs());
         return missing;
     }
+
+    /**
+     * The tracked advancements. The vanilla advancement's own criteria are the source of
+     * truth for what counts (they change between Minecraft versions); the hardcoded sets
+     * above are only a fallback for when the server hasn't sent vanilla progress yet.
+     */
+    public enum Category {
+        ADVENTURING_TIME("Adventuring Time", "adventure/adventuring_time", "biome"),
+        HOT_TOURIST_DESTINATIONS("Hot Tourist Destinations", "nether/explore_nether", "biome"),
+        COMPLETE_CATALOGUE("A Complete Catalogue", "husbandry/complete_catalogue", null),
+        WHOLE_PACK("The Whole Pack", "husbandry/whole_pack", null),
+        SQUAD_HOPS("When the Squad Hops into Town", "husbandry/leash_all_frog_variants", null),
+        BALANCED_DIET("A Balanced Diet", "husbandry/balanced_diet", "item"),
+        TWO_BY_TWO("Two by Two", "husbandry/bred_all_animals", "entity"),
+        MONSTERS_HUNTED("Monsters Hunted", "adventure/kill_all_mobs", "entity");
+
+        public final String title;
+        public final String advancementPath;
+        /** Translation key prefix for entries ("biome", "item", "entity"), or null for none. */
+        public final String langPrefix;
+
+        Category(String title, String advancementPath, String langPrefix) {
+            this.title = title;
+            this.advancementPath = advancementPath;
+            this.langPrefix = langPrefix;
+        }
+
+        public Identifier advancementId() {
+            return Identifier.withDefaultNamespace(advancementPath);
+        }
+
+        /** Hardcoded requirement list, used only when vanilla data is unavailable. */
+        public Set<Identifier> fallbackRequirements() {
+            return switch (this) {
+                case ADVENTURING_TIME -> ALL_BIOMES;
+                case HOT_TOURIST_DESTINATIONS -> ALL_NETHER_BIOMES;
+                case COMPLETE_CATALOGUE -> ALL_CAT_VARIANTS;
+                case WHOLE_PACK -> ALL_WOLF_VARIANTS;
+                case SQUAD_HOPS -> ALL_FROG_VARIANTS;
+                case BALANCED_DIET -> keys(ALL_EDIBLE_ITEMS, BuiltInRegistries.ITEM::getKey);
+                case TWO_BY_TWO -> keys(ALL_BREEDABLE_ANIMALS, BuiltInRegistries.ENTITY_TYPE::getKey);
+                case MONSTERS_HUNTED -> keys(ALL_HOSTILE_MOBS, BuiltInRegistries.ENTITY_TYPE::getKey);
+            };
+        }
+
+        /** What the mod itself has seen the player do for this category. */
+        public Set<Identifier> trackedByMod(PlayerTrackingData data) {
+            return switch (this) {
+                case ADVENTURING_TIME -> data.getDiscoveredBiomes();
+                case HOT_TOURIST_DESTINATIONS -> data.getDiscoveredNetherBiomes();
+                case COMPLETE_CATALOGUE -> data.getTamedCatVariants();
+                case WHOLE_PACK -> data.getTamedWolfVariants();
+                case SQUAD_HOPS -> data.getLedFrogVariants();
+                case BALANCED_DIET -> keys(data.getEatenFoods(), BuiltInRegistries.ITEM::getKey);
+                case TWO_BY_TWO -> keys(data.getBredAnimals(), BuiltInRegistries.ENTITY_TYPE::getKey);
+                case MONSTERS_HUNTED -> keys(data.getKilledMobs(), BuiltInRegistries.ENTITY_TYPE::getKey);
+            };
+        }
+
+        /** Every requirement for this category, in a stable order. Vanilla's list wins when present. */
+        public List<Identifier> requirements(PlayerTrackingData data) {
+            List<String> vanilla = data.getVanillaRequired(advancementPath);
+            Set<Identifier> ids = new TreeSet<>(Comparator.comparing(Identifier::getPath).thenComparing(Identifier::getNamespace));
+            if (vanilla.isEmpty()) {
+                ids.addAll(fallbackRequirements());
+            } else {
+                for (String name : vanilla) {
+                    Identifier id = Identifier.tryParse(name);
+                    if (id != null) ids.add(id);
+                }
+            }
+            return new ArrayList<>(ids);
+        }
+
+        /** Completed requirements: vanilla progress plus anything the mod tracked itself. */
+        public Set<Identifier> completed(PlayerTrackingData data) {
+            Set<Identifier> done = new HashSet<>(trackedByMod(data));
+            for (String name : data.getVanillaDone(advancementPath)) {
+                Identifier id = Identifier.tryParse(name);
+                if (id != null) done.add(id);
+            }
+            return done;
+        }
+    }
+
+    private static <T> Set<Identifier> keys(Set<T> values, java.util.function.Function<T, Identifier> key) {
+        Set<Identifier> out = new HashSet<>();
+        for (T value : values) {
+            Identifier id = key.apply(value);
+            if (id != null) out.add(id);
+        }
+        return out;
+    }
 }
 

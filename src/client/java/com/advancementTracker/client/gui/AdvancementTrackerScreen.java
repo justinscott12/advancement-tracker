@@ -1,38 +1,42 @@
 package com.advancementTracker.client.gui;
 
-import com.advancementTracker.data.AdvancementRequirements;
+import com.advancementTracker.data.AdvancementRequirements.Category;
 import com.advancementTracker.data.PlayerTrackingData;
 import com.advancementTracker.manager.ClientDataManager;
 import com.advancementTracker.network.AdvancementTrackerClientNetworking;
+import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.world.entity.EntityType;
-import net.minecraft.world.item.Item;
-import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.locale.Language;
 import net.minecraft.network.chat.Component;
-import net.minecraft.ChatFormatting;
 import net.minecraft.resources.Identifier;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 public class AdvancementTrackerScreen extends Screen {
     private static final int BUTTON_WIDTH = 200;
     private static final int BUTTON_HEIGHT = 20;
+    private static final int LINE_HEIGHT = 11;
+    private static final int COLUMN_GAP = 12;
+    private static final int MAX_COLUMNS = 4;
+    private static final int SCROLLBAR_WIDTH = 4;
+
+    private static final Category[] CATEGORIES = Category.values();
 
     private int currentCategory = 0;
-    private final String[] categories = {
-            "Adventuring Time", "Hot Tourist Destinations", "A Complete Catalogue",
-            "The Whole Pack", "When the Squad Hops into Town", "A Balanced Diet",
-            "Two by Two", "Monsters Hunted"
-    };
+    /** First visible row of the grid. */
+    private int scrollRow = 0;
+    /** Rows that don't fit on screen; recomputed every frame. */
+    private int maxScrollRow = 0;
 
-    private int scrollOffset = 0;
+    // Bounds of the item list, recomputed every frame, used for mouse-wheel hit testing.
+    private int listX0, listY0, listX1, listY1;
+
+    private record Entry(String text, boolean done) {}
 
     public AdvancementTrackerScreen() {
         super(Component.literal("Advancement Tracker"));
@@ -42,30 +46,27 @@ public class AdvancementTrackerScreen extends Screen {
     protected void init() {
         super.init();
 
-        // Category selection buttons
-        int startX = 10;
-        int startY = 30;
-
-        for (int i = 0; i < categories.length; i++) {
-            final int categoryIndex = i;
-            Button button = Button.builder(
-                            Component.literal(categories[i]),
-                            btn -> {
-                                currentCategory = categoryIndex;
-                                scrollOffset = 0;
-                            }
-                    )
-                    .bounds(startX, startY + i * 25, BUTTON_WIDTH, BUTTON_HEIGHT)
-                    .build();
-
-            this.addRenderableWidget(button);
+        // Ask for fresh data (including vanilla progress) every time the screen opens.
+        Minecraft client = Minecraft.getInstance();
+        if (client.player != null && client.getConnection() != null) {
+            AdvancementTrackerClientNetworking.requestPlayerData(client.player.getUUID());
         }
 
-        // Close button
-        this.addRenderableWidget(Button.builder(
-                        Component.literal("Close"),
-                        btn -> this.onClose()
-                )
+        int startX = 10;
+        int startY = 30;
+        for (int i = 0; i < CATEGORIES.length; i++) {
+            final int categoryIndex = i;
+            this.addRenderableWidget(Button.builder(
+                            Component.literal(CATEGORIES[i].title),
+                            btn -> {
+                                currentCategory = categoryIndex;
+                                scrollRow = 0;
+                            })
+                    .bounds(startX, startY + i * 25, BUTTON_WIDTH, BUTTON_HEIGHT)
+                    .build());
+        }
+
+        this.addRenderableWidget(Button.builder(Component.literal("Close"), btn -> this.onClose())
                 .bounds(this.width / 2 - 50, this.height - 30, 100, 20)
                 .build());
     }
@@ -77,210 +78,130 @@ public class AdvancementTrackerScreen extends Screen {
     }
 
     private void renderCategoryContent(GuiGraphicsExtractor extractor) {
-        int buttonAreaRight = 10 + BUTTON_WIDTH;
-        int minContentStartX = buttonAreaRight + 10;
-        int contentWidthEstimate = 600;
-        int desiredCenterX = (this.width + minContentStartX) / 2;
-        int startX = Math.max(minContentStartX, desiredCenterX - contentWidthEstimate / 2);
-        int contentBlockStartY = 32;
+        int startX = 10 + BUTTON_WIDTH + 12;
+        int rightEdge = this.width - 10;
+        int titleY = 32;
 
-        // Get player data
         Minecraft client = Minecraft.getInstance();
-        if (client == null || client.player == null) {
-            extractor.text(this.font, Component.literal("Player not available."), startX, contentBlockStartY, 0xFFFFFFFF, true);
+        if (client.player == null) {
+            extractor.text(this.font, Component.literal("Player not available."), startX, titleY, 0xFFFFFFFF, true);
             return;
         }
 
         PlayerTrackingData data = ClientDataManager.getPlayerData(client.player.getUUID());
-
-        // If no data available, request it from server
-        if (data == null && client.getConnection() != null) {
-            AdvancementTrackerClientNetworking.requestPlayerData(client.player.getUUID());
-            data = new PlayerTrackingData(client.player.getUUID());
-        } else if (data == null) {
+        if (data == null) {
             data = new PlayerTrackingData(client.player.getUUID());
         }
 
-        // Display category title
+        Category category = CATEGORIES[currentCategory];
+        List<Identifier> required = category.requirements(data);
+        Set<Identifier> completed = category.completed(data);
+
+        List<Entry> entries = new ArrayList<>(required.size());
+        int doneCount = 0;
+        for (Identifier id : required) {
+            boolean done = completed.contains(id);
+            if (done) doneCount++;
+            entries.add(new Entry((done ? "✓ " : "✗ ") + displayName(category, id), done));
+        }
+
         extractor.text(this.font,
-                Component.literal("Category: " + categories[currentCategory]).withStyle(ChatFormatting.YELLOW),
-                startX, contentBlockStartY, 0xFFFFFFFF, true);
-
-        // Display completion progress
-        int completed = getCompletedCount(data);
-        int total = getTotalCount();
+                Component.literal("Category: " + category.title).withStyle(ChatFormatting.YELLOW),
+                startX, titleY, 0xFFFFFFFF, true);
         extractor.text(this.font,
-                Component.literal("Progress: " + completed + "/" + total).withStyle(ChatFormatting.AQUA),
-                startX, contentBlockStartY + 20, 0xFFFFFFFF, true);
+                Component.literal("Progress: " + doneCount + "/" + required.size()).withStyle(ChatFormatting.AQUA),
+                startX, titleY + 14, 0xFFFFFFFF, true);
 
-        // Display specific items in category
-        List<String> categoryContent = getCategoryContent(data);
-        int itemListStartY = contentBlockStartY + 45;
+        listX0 = startX;
+        listY0 = titleY + 34;
+        listX1 = rightEdge;
+        listY1 = this.height - 40;
 
-        if (categoryContent.isEmpty()) {
-            extractor.text(this.font, Component.literal("No items in this category yet."), startX, itemListStartY, 0xFF888888, true);
-        } else {
-            final int ITEMS_PER_COLUMN = 20;
-            final int BASE_COLUMN_WIDTH = 140;
-            final int LINE_HEIGHT = 10;
+        if (entries.isEmpty()) {
+            maxScrollRow = 0;
+            extractor.text(this.font, Component.literal("No items in this category yet."), listX0, listY0, 0xFF888888, true);
+            return;
+        }
 
-            int availableWidth = this.width - startX - 20;
-            int maxColumns = 3;
-            int maxWidth = Math.min(BASE_COLUMN_WIDTH, availableWidth / maxColumns);
+        // Size columns to the widest entry so names aren't cut off; use as many as fit.
+        int widest = 0;
+        for (Entry entry : entries) widest = Math.max(widest, this.font.width(entry.text()));
+        int availableWidth = Math.max(1, listX1 - listX0 - SCROLLBAR_WIDTH - 4);
+        int columns = Math.max(1, Math.min(MAX_COLUMNS, (availableWidth + COLUMN_GAP) / (widest + COLUMN_GAP)));
+        int columnWidth = columns == 1 ? availableWidth : widest + COLUMN_GAP;
 
-            int availableHeight = this.height - itemListStartY - 40;
-            int maxRowsPerColumn = Math.min(ITEMS_PER_COLUMN, availableHeight / LINE_HEIGHT);
+        // Fill columns top-to-bottom so the list reads alphabetically down each column;
+        // scrolling moves every column together by whole rows.
+        int visibleRows = Math.max(1, (listY1 - listY0) / LINE_HEIGHT);
+        int totalRows = (entries.size() + columns - 1) / columns;
+        maxScrollRow = Math.max(0, totalRows - visibleRows);
+        scrollRow = Math.min(Math.max(scrollRow, 0), maxScrollRow);
 
-            int maxDisplayableItems = maxRowsPerColumn * maxColumns;
-            int itemsToDisplay = Math.min(categoryContent.size() - scrollOffset, maxDisplayableItems);
+        for (int i = 0; i < entries.size(); i++) {
+            int column = i / totalRows;
+            int row = i % totalRows - scrollRow;
+            if (row < 0 || row >= visibleRows) continue;
 
-            for (int i = 0; i < itemsToDisplay; i++) {
-                int contentIndex = scrollOffset + i;
-                if (contentIndex >= categoryContent.size()) break;
-
-                int column = i / maxRowsPerColumn;
-                int row = i % maxRowsPerColumn;
-                int itemX = startX + (column * maxWidth);
-                int itemY = itemListStartY + (row * LINE_HEIGHT);
-
-                String currentItemString = categoryContent.get(contentIndex);
-
-                int textColor;
-                if (currentItemString.startsWith("✓")) { // Checkmark (✓)
-                    textColor = 0xFF00FF00; // Green
-                } else if (currentItemString.startsWith("✗")) { // Ballot X (✗)
-                    textColor = 0xFFFF0000; // Red
-                } else {
-                    textColor = 0xFFFFFFFF; // White
+            Entry entry = entries.get(i);
+            String text = entry.text();
+            // Only a single column on a very narrow screen can still be too tight.
+            if (this.font.width(text) > columnWidth) {
+                while (text.length() > 1 && this.font.width(text + "...") > columnWidth) {
+                    text = text.substring(0, text.length() - 1);
                 }
-
-                // Truncate text if too long
-                String displayString = currentItemString;
-                if (this.font.width(displayString) > maxWidth) {
-                    while (this.font.width(displayString + "...") > maxWidth && displayString.length() > 1) {
-                        displayString = displayString.substring(0, displayString.length() - 1);
-                    }
-                    displayString = displayString + "...";
-                }
-
-                extractor.text(this.font, Component.literal(displayString), itemX, itemY, textColor, true);
+                text = text + "...";
             }
+            int color = entry.done() ? 0xFF55FF55 : 0xFFFF5555;
+            extractor.text(this.font, Component.literal(text),
+                    listX0 + column * columnWidth, listY0 + row * LINE_HEIGHT, color, true);
+        }
+
+        if (maxScrollRow > 0) {
+            int trackX = listX1 - SCROLLBAR_WIDTH;
+            int trackTop = listY0;
+            int trackBottom = listY0 + visibleRows * LINE_HEIGHT;
+            int trackHeight = trackBottom - trackTop;
+            int thumbHeight = Math.max(10, trackHeight * visibleRows / totalRows);
+            int thumbTop = trackTop + (trackHeight - thumbHeight) * scrollRow / maxScrollRow;
+            extractor.fill(trackX, trackTop, listX1, trackBottom, 0x40FFFFFF);
+            extractor.fill(trackX, thumbTop, listX1, thumbTop + thumbHeight, 0xC0FFFFFF);
+            extractor.text(this.font,
+                    Component.literal("Scroll for more (" + (scrollRow + 1) + "-"
+                            + Math.min(totalRows, scrollRow + visibleRows) + " of " + totalRows + " rows)"),
+                    listX0, trackBottom + 3, 0xFF888888, true);
         }
     }
 
-    private int getCompletedCount(PlayerTrackingData data) {
-        return switch (currentCategory) {
-            case 0 -> data.getDiscoveredBiomes().size();
-            case 1 -> data.getDiscoveredNetherBiomes().size();
-            case 2 -> data.getTamedCatVariants().size();
-            case 3 -> data.getTamedWolfVariants().size();
-            case 4 -> data.getLedFrogVariants().size();
-            case 5 -> data.getEatenFoods().size();
-            case 6 -> data.getBredAnimals().size();
-            case 7 -> data.getKilledMobs().size();
-            default -> 0;
-        };
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (maxScrollRow > 0 && mouseX >= listX0 && mouseX <= listX1 && mouseY >= listY0 && mouseY <= listY1) {
+            int step = scrollY > 0 ? -1 : scrollY < 0 ? 1 : 0;
+            scrollRow = Math.min(Math.max(scrollRow + step * 3, 0), maxScrollRow);
+            return true;
+        }
+        return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
     }
 
-    private List<String> getCategoryContent(PlayerTrackingData data) {
-        List<String> content = new ArrayList<>();
-
-        switch (currentCategory) {
-            case 0: {
-                Set<Identifier> missing = AdvancementRequirements.getMissingBiomes(data);
-                content = AdvancementRequirements.ALL_BIOMES.stream()
-                        .sorted(Comparator.comparing(Identifier::getPath))
-                        .map(biome -> (missing.contains(biome) ? "✗" : "✓") + " " + formatName(biome.getPath()))
-                        .collect(Collectors.toList());
-                break;
-            }
-            case 1: {
-                Set<Identifier> missing = AdvancementRequirements.getMissingNetherBiomes(data);
-                content = AdvancementRequirements.ALL_NETHER_BIOMES.stream()
-                        .sorted(Comparator.comparing(Identifier::getPath))
-                        .map(biome -> (missing.contains(biome) ? "✗" : "✓") + " " + formatName(biome.getPath()))
-                        .collect(Collectors.toList());
-                break;
-            }
-            case 2: {
-                Set<Identifier> missing = AdvancementRequirements.getMissingCats(data);
-                content = AdvancementRequirements.ALL_CAT_VARIANTS.stream()
-                        .sorted(Comparator.comparing(Identifier::getPath))
-                        .map(v -> (missing.contains(v) ? "✗" : "✓") + " " + formatName(v.getPath()))
-                        .collect(Collectors.toList());
-                break;
-            }
-            case 3: {
-                Set<Identifier> missing = AdvancementRequirements.getMissingWolves(data);
-                content = AdvancementRequirements.ALL_WOLF_VARIANTS.stream()
-                        .sorted(Comparator.comparing(Identifier::getPath))
-                        .map(v -> (missing.contains(v) ? "✗" : "✓") + " " + formatName(v.getPath()))
-                        .collect(Collectors.toList());
-                break;
-            }
-            case 4: {
-                Set<Identifier> missing = AdvancementRequirements.getMissingFrogs(data);
-                content = AdvancementRequirements.ALL_FROG_VARIANTS.stream()
-                        .sorted(Comparator.comparing(Identifier::getPath))
-                        .map(v -> (missing.contains(v) ? "✗" : "✓") + " " + formatName(v.getPath()))
-                        .collect(Collectors.toList());
-                break;
-            }
-            case 5: {
-                Set<Item> missing = AdvancementRequirements.getMissingFoods(data);
-                content = AdvancementRequirements.ALL_EDIBLE_ITEMS.stream()
-                        .sorted(Comparator.comparing(food -> BuiltInRegistries.ITEM.getKey(food).getPath()))
-                        .map(food -> (missing.contains(food) ? "✗" : "✓") + " " + formatName(BuiltInRegistries.ITEM.getKey(food).getPath()))
-                        .collect(Collectors.toList());
-                break;
-            }
-            case 6: {
-                Set<EntityType<?>> missing = AdvancementRequirements.getMissingBreedableAnimals(data);
-                content = AdvancementRequirements.ALL_BREEDABLE_ANIMALS.stream()
-                        .sorted(Comparator.comparing(a -> BuiltInRegistries.ENTITY_TYPE.getKey(a).getPath()))
-                        .map(a -> (missing.contains(a) ? "✗" : "✓") + " " + formatName(BuiltInRegistries.ENTITY_TYPE.getKey(a).getPath()))
-                        .collect(Collectors.toList());
-                break;
-            }
-            case 7: {
-                Set<EntityType<?>> missing = AdvancementRequirements.getMissingHostileMobs(data);
-                content = AdvancementRequirements.ALL_HOSTILE_MOBS.stream()
-                        .sorted(Comparator.comparing(m -> BuiltInRegistries.ENTITY_TYPE.getKey(m).getPath()))
-                        .map(m -> (missing.contains(m) ? "✗" : "✓") + " " + formatName(BuiltInRegistries.ENTITY_TYPE.getKey(m).getPath()))
-                        .collect(Collectors.toList());
-                break;
+    /** Use the game's own name for biomes, items and mobs; fall back to a title-cased id. */
+    private static String displayName(Category category, Identifier id) {
+        if (category.langPrefix != null) {
+            Language language = Language.getInstance();
+            String key = category.langPrefix + "." + id.getNamespace() + "." + id.getPath();
+            if (language.has(key)) return language.getOrDefault(key);
+            if (category.langPrefix.equals("item")) {
+                String blockKey = "block." + id.getNamespace() + "." + id.getPath();
+                if (language.has(blockKey)) return language.getOrDefault(blockKey);
             }
         }
-
-        return content;
+        return formatName(id.getPath());
     }
 
-    private int getTotalCount() {
-        return switch (currentCategory) {
-            case 0 -> AdvancementRequirements.ALL_BIOMES.size();
-            case 1 -> AdvancementRequirements.ALL_NETHER_BIOMES.size();
-            case 2 -> AdvancementRequirements.ALL_CAT_VARIANTS.size();
-            case 3 -> AdvancementRequirements.ALL_WOLF_VARIANTS.size();
-            case 4 -> AdvancementRequirements.ALL_FROG_VARIANTS.size();
-            case 5 -> AdvancementRequirements.ALL_EDIBLE_ITEMS.size();
-            case 6 -> AdvancementRequirements.ALL_BREEDABLE_ANIMALS.size();
-            case 7 -> AdvancementRequirements.ALL_HOSTILE_MOBS.size();
-            default -> 0;
-        };
-    }
-
-    private String formatName(String name) {
-        String replaced = name.replace("_", " ");
-        String[] words = replaced.split(" ");
+    private static String formatName(String name) {
         StringBuilder result = new StringBuilder();
-        for (int i = 0; i < words.length; i++) {
-            if (i > 0) result.append(" ");
-            if (!words[i].isEmpty()) {
-                result.append(Character.toUpperCase(words[i].charAt(0)));
-                if (words[i].length() > 1) {
-                    result.append(words[i].substring(1).toLowerCase());
-                }
-            }
+        for (String word : name.split("_")) {
+            if (word.isEmpty()) continue;
+            if (!result.isEmpty()) result.append(' ');
+            result.append(Character.toUpperCase(word.charAt(0))).append(word.substring(1).toLowerCase());
         }
         return result.toString();
     }

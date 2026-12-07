@@ -99,7 +99,8 @@ public class AdvancementTrackerNetworking {
 
     // Server-side method to send player data to client
     public static void sendPlayerDataToClient(ServerPlayer player, PlayerTrackingData data) {
-        SyncPlayerDataPayload payload = new SyncPlayerDataPayload(data.getPlayerId(), data.writeToNbt());
+        AdvancementTrackingManager.refreshVanillaProgress(player, data);
+        SyncPlayerDataPayload payload = new SyncPlayerDataPayload(data.getPlayerId(), data.writeToNbt(true));
         ServerPlayNetworking.send(player, payload);
         AdvancementTrackerMod.LOGGER.debug("Sent player data to client for: {}", data.getPlayerId());
     }

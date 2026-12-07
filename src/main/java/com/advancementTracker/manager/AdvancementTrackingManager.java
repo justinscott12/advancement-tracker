@@ -1,12 +1,16 @@
 package com.advancementTracker.manager;
 
 import com.advancementTracker.AdvancementTrackerMod;
+import com.advancementTracker.data.AdvancementRequirements;
 import com.advancementTracker.data.PlayerTrackingData;
 import net.fabricmc.fabric.api.event.player.UseBlockCallback;
 import net.fabricmc.fabric.api.event.player.UseItemCallback;
 import net.fabricmc.fabric.api.event.player.UseEntityCallback;
 import net.fabricmc.fabric.api.entity.event.v1.ServerEntityCombatEvents;
 import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
+import net.minecraft.advancements.AdvancementHolder;
+import net.minecraft.advancements.AdvancementProgress;
+import net.minecraft.advancements.CriterionProgress;
 import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -200,6 +204,30 @@ public class AdvancementTrackingManager {
             biomeId.getPath().equals("warped_forest") ||
             biomeId.getPath().equals("basalt_deltas")
         );
+    }
+
+    /**
+     * Copy the player's vanilla progress for every tracked advancement into {@code data}.
+     * This is what makes progress from before the mod was installed show up: the mod's
+     * own event tracking only sees what happens while it is loaded.
+     */
+    public static void refreshVanillaProgress(ServerPlayer player, PlayerTrackingData data) {
+        MinecraftServer srv = server;
+        if (srv == null) return;
+
+        for (AdvancementRequirements.Category category : AdvancementRequirements.Category.values()) {
+            AdvancementHolder holder = srv.getAdvancements().get(category.advancementId());
+            if (holder == null) continue; // removed by a datapack
+
+            AdvancementProgress progress = player.getAdvancements().getOrStartProgress(holder);
+            List<String> required = new ArrayList<>(holder.value().criteria().keySet());
+            Set<String> done = new HashSet<>();
+            for (String name : required) {
+                CriterionProgress criterion = progress.getCriterion(name);
+                if (criterion != null && criterion.isDone()) done.add(name);
+            }
+            data.setVanillaProgress(category.advancementPath, required, done);
+        }
     }
 
     public static PlayerTrackingData getPlayerData(UUID playerId) {

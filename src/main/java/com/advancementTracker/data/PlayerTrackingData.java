@@ -26,6 +26,12 @@ public class PlayerTrackingData {
     private final Set<Identifier> tamedWolfVariants = new HashSet<>();
     private final Set<Identifier> ledFrogVariants = new HashSet<>();
 
+    // Snapshot of the player's vanilla advancement progress, keyed by category
+    // advancement path. The server fills it right before each sync so the client
+    // sees progress made before the mod was installed. Never saved to disk.
+    private final Map<String, List<String>> vanillaRequired = new HashMap<>();
+    private final Map<String, Set<String>> vanillaDone = new HashMap<>();
+
     public PlayerTrackingData(UUID playerId) {
         this.playerId = playerId;
     }
@@ -98,7 +104,28 @@ public class PlayerTrackingData {
         return new HashSet<>(ledFrogVariants);
     }
 
+    public void setVanillaProgress(String category, List<String> required, Set<String> done) {
+        vanillaRequired.put(category, List.copyOf(required));
+        vanillaDone.put(category, Set.copyOf(done));
+    }
+
+    /** Criteria the vanilla advancement requires, or an empty list if unknown. */
+    public List<String> getVanillaRequired(String category) {
+        return vanillaRequired.getOrDefault(category, List.of());
+    }
+
+    /** Criteria the player has already completed in vanilla, or an empty set if unknown. */
+    public Set<String> getVanillaDone(String category) {
+        return vanillaDone.getOrDefault(category, Set.of());
+    }
+
+    /** NBT for the world save: mod-tracked progress only. */
     public CompoundTag writeToNbt() {
+        return writeToNbt(false);
+    }
+
+    /** NBT for a client sync, optionally including the vanilla progress snapshot. */
+    public CompoundTag writeToNbt(boolean includeVanilla) {
         CompoundTag nbt = new CompoundTag();
         nbt.putString("PlayerId", playerId.toString());
 
@@ -134,6 +161,21 @@ public class PlayerTrackingData {
         killedMobs.forEach(type -> killedMobsList.add(StringTag.valueOf(BuiltInRegistries.ENTITY_TYPE.getKey(type).toString())));
         nbt.put("KilledMobs", killedMobsList);
 
+        if (includeVanilla && !vanillaRequired.isEmpty()) {
+            CompoundTag vanilla = new CompoundTag();
+            for (Map.Entry<String, List<String>> entry : vanillaRequired.entrySet()) {
+                CompoundTag category = new CompoundTag();
+                ListTag required = new ListTag();
+                entry.getValue().forEach(name -> required.add(StringTag.valueOf(name)));
+                ListTag done = new ListTag();
+                getVanillaDone(entry.getKey()).forEach(name -> done.add(StringTag.valueOf(name)));
+                category.put("Required", required);
+                category.put("Done", done);
+                vanilla.put(entry.getKey(), category);
+            }
+            nbt.put("Vanilla", vanilla);
+        }
+
         return nbt;
     }
 
@@ -163,7 +205,27 @@ public class PlayerTrackingData {
         loadRegistrySetFromNbt(nbt, "BredAnimals", BuiltInRegistries.ENTITY_TYPE, data.bredAnimals);
         loadRegistrySetFromNbt(nbt, "KilledMobs", BuiltInRegistries.ENTITY_TYPE, data.killedMobs);
 
+        nbt.getCompound("Vanilla").ifPresent(vanilla -> {
+            for (String key : vanilla.keySet()) {
+                vanilla.getCompound(key).ifPresent(category -> {
+                    List<String> required = readStrings(category, "Required");
+                    data.setVanillaProgress(key, required, new HashSet<>(readStrings(category, "Done")));
+                });
+            }
+        });
+
         return data;
+    }
+
+    private static List<String> readStrings(CompoundTag nbt, String key) {
+        List<String> out = new ArrayList<>();
+        nbt.getList(key).ifPresent(list -> {
+            for (int i = 0; i < list.size(); i++) {
+                String value = list.getStringOr(i, "");
+                if (!value.isEmpty()) out.add(value);
+            }
+        });
+        return out;
     }
 
     private static void loadIdentifierSetFromNbt(CompoundTag nbt, String key, Set<Identifier> targetSet) {
