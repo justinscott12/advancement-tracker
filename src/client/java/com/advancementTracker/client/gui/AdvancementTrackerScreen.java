@@ -71,9 +71,11 @@ public class AdvancementTrackerScreen extends Screen {
                 .build());
     }
 
+    // 26.4: mouse position and partial ticks moved onto the extractor
+    // (extractor.mouseX()/mouseY()/partialTicks()), so they're no longer parameters.
     @Override
-    public void extractRenderState(GuiGraphicsExtractor extractor, int mouseX, int mouseY, float delta) {
-        super.extractRenderState(extractor, mouseX, mouseY, delta);
+    public void extractRenderState(GuiGraphicsExtractor extractor) {
+        super.extractRenderState(extractor);
         renderCategoryContent(extractor);
     }
 

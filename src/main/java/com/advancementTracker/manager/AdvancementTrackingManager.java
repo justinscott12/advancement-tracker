@@ -40,6 +40,10 @@ import com.advancementTracker.network.AdvancementTrackerNetworking;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.*;
 
 public class AdvancementTrackingManager {
@@ -88,7 +92,9 @@ public class AdvancementTrackingManager {
                 var blockState = world.getBlockState(blockHitResult.getBlockPos());
                 if (blockState.getBlock() == Blocks.CAKE) {
                     PlayerTrackingData data = getOrCreatePlayerData(serverPlayer.getUUID());
-                    data.addEatenFood(net.minecraft.world.item.Items.CAKE);
+                    if (data.addEatenFood(net.minecraft.world.item.Items.CAKE)) {
+                        updateAndSyncPlayerData(serverPlayer, data);
+                    }
                     AdvancementTrackerMod.LOGGER.debug("Player {} ate cake", serverPlayer.getName().getString());
                 }
             }
@@ -110,7 +116,9 @@ public class AdvancementTrackingManager {
         ServerEntityCombatEvents.AFTER_KILLED_OTHER_ENTITY.register((world, entity, killedEntity, damageSource) -> {
             if (entity instanceof ServerPlayer player && killedEntity instanceof LivingEntity) {
                 PlayerTrackingData data = getOrCreatePlayerData(player.getUUID());
-                data.addKilledMob(killedEntity.getType());
+                if (data.addKilledMob(killedEntity.getType())) {
+                    updateAndSyncPlayerData(player, data);
+                }
                 AdvancementTrackerMod.LOGGER.debug("Player {} killed {}", player.getName().getString(),
                     BuiltInRegistries.ENTITY_TYPE.getKey(killedEntity.getType()));
             }
@@ -134,7 +142,9 @@ public class AdvancementTrackingManager {
     public static void onItemConsumed(ServerPlayer player, ItemStack stack) {
         if (!stack.has(DataComponents.FOOD)) return;
         PlayerTrackingData data = getOrCreatePlayerData(player.getUUID());
-        data.addEatenFood(stack.getItem());
+        if (data.addEatenFood(stack.getItem())) {
+            updateAndSyncPlayerData(player, data);
+        }
         AdvancementTrackerMod.LOGGER.debug("Player {} ate {}", player.getName().getString(),
                 BuiltInRegistries.ITEM.getKey(stack.getItem()));
     }
@@ -254,7 +264,16 @@ public class AdvancementTrackingManager {
 
             rootNbt.put("Players", playersNbt);
 
-            NbtIo.writeCompressed(rootNbt, dataFile.toPath());
+            // Write to a temp file and move it into place, so a crash mid-write
+            // (more likely now that we save on every autosave) can't corrupt the data.
+            Path target = dataFile.toPath();
+            Path tmp = target.resolveSibling(target.getFileName() + ".tmp");
+            NbtIo.writeCompressed(rootNbt, tmp);
+            try {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
 
             AdvancementTrackerMod.LOGGER.info("Saved advancement tracking data for {} players", playerData.size());
         } catch (IOException e) {

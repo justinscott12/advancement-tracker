@@ -54,8 +54,9 @@ public class PlayerTrackingData {
         return new HashSet<>(discoveredNetherBiomes);
     }
 
-    public void addEatenFood(Item food) {
-        eatenFoods.add(food);
+    /** @return true if the food was not already recorded */
+    public boolean addEatenFood(Item food) {
+        return eatenFoods.add(food);
     }
 
     public Set<Item> getEatenFoods() {
@@ -70,8 +71,9 @@ public class PlayerTrackingData {
         return new HashSet<>(bredAnimals);
     }
 
-    public void addKilledMob(EntityType<?> mobType) {
-        killedMobs.add(mobType);
+    /** @return true if the mob type was not already recorded */
+    public boolean addKilledMob(EntityType<?> mobType) {
+        return killedMobs.add(mobType);
     }
 
     public Set<EntityType<?>> getKilledMobs() {
