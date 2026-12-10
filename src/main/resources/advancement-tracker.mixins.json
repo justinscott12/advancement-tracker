@@ -6,7 +6,8 @@
     "mixins": [
       "ServerPlayerEntityMixin",
       "TameableEntityMixin",
-      "AnimalEntityMixin"
+      "AnimalEntityMixin",
+      "ConsumeItemTriggerMixin"
     ],
     "client": [],
     "server": [],

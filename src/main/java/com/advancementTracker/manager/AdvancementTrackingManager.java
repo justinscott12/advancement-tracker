@@ -4,7 +4,6 @@ import com.advancementTracker.AdvancementTrackerMod;
 import com.advancementTracker.data.AdvancementRequirements;
 import com.advancementTracker.data.PlayerTrackingData;
 import net.fabricmc.fabric.api.event.player.UseBlockCallback;
-import net.fabricmc.fabric.api.event.player.UseItemCallback;
 import net.fabricmc.fabric.api.event.player.UseEntityCallback;
 import net.fabricmc.fabric.api.entity.event.v1.ServerEntityCombatEvents;
 import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
@@ -64,6 +63,12 @@ public class AdvancementTrackingManager {
         loadData();
     }
 
+    // Save alongside vanilla world saves (autosave, /save-all, pause menu) so a
+    // crash or killed server doesn't lose everything since launch.
+    public static void onWorldSave(MinecraftServer minecraftServer, boolean flush, boolean force) {
+        saveData();
+    }
+
     public static void onServerStop(MinecraftServer minecraftServer) {
         saveData();
         // Clear in-memory state so it doesn't leak into the next world loaded
@@ -74,17 +79,8 @@ public class AdvancementTrackingManager {
     }
 
     private static void registerEventListeners() {
-        // Item use events (for food consumption)
-        UseItemCallback.EVENT.register((player, world, hand) -> {
-            ItemStack stack = player.getItemInHand(hand);
-            if (stack.has(DataComponents.FOOD) && player instanceof ServerPlayer serverPlayer) {
-                PlayerTrackingData data = getOrCreatePlayerData(serverPlayer.getUUID());
-                data.addEatenFood(stack.getItem());
-                AdvancementTrackerMod.LOGGER.debug("Player {} ate {}", serverPlayer.getName().getString(),
-                        BuiltInRegistries.ITEM.getKey(stack.getItem()));
-            }
-            return InteractionResult.PASS;
-        });
+        // Food is recorded from ConsumeItemTriggerMixin (vanilla's consume_item trigger),
+        // so only food that was actually eaten counts.
 
         // Block use events (for cake consumption)
         UseBlockCallback.EVENT.register((player, world, hand, blockHitResult) -> {
@@ -135,13 +131,24 @@ public class AdvancementTrackingManager {
     }
 
     // Called from mixins
+    public static void onItemConsumed(ServerPlayer player, ItemStack stack) {
+        if (!stack.has(DataComponents.FOOD)) return;
+        PlayerTrackingData data = getOrCreatePlayerData(player.getUUID());
+        data.addEatenFood(stack.getItem());
+        AdvancementTrackerMod.LOGGER.debug("Player {} ate {}", player.getName().getString(),
+                BuiltInRegistries.ITEM.getKey(stack.getItem()));
+    }
+
     public static void onBiomeDiscovered(ServerPlayer player, Identifier biomeId) {
         PlayerTrackingData data = getOrCreatePlayerData(player.getUUID());
-        data.addDiscoveredBiome(biomeId);
+        boolean changed = data.addDiscoveredBiome(biomeId);
 
         if (isNetherBiome(biomeId)) {
-            data.addDiscoveredNetherBiome(biomeId);
+            changed |= data.addDiscoveredNetherBiome(biomeId);
         }
+
+        // Called every second per player; only sync when something is new.
+        if (!changed) return;
 
         updateAndSyncPlayerData(player, data);
 

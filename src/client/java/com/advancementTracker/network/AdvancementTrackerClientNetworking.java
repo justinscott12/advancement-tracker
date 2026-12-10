@@ -30,6 +30,11 @@ public class AdvancementTrackerClientNetworking {
 
     // Client-side method to request player data from server
     public static void requestPlayerData(UUID playerId) {
+        // Servers without the mod don't register this channel; don't send into the void.
+        if (!ClientPlayNetworking.canSend(AdvancementTrackerNetworking.RequestPlayerDataPayload.ID)) {
+            AdvancementTrackerMod.LOGGER.debug("Server does not have Advancement Tracker; skipping data request");
+            return;
+        }
         AdvancementTrackerNetworking.RequestPlayerDataPayload payload =
                 new AdvancementTrackerNetworking.RequestPlayerDataPayload(playerId);
         ClientPlayNetworking.send(payload);

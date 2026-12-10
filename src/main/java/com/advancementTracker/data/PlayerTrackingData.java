@@ -36,12 +36,14 @@ public class PlayerTrackingData {
         this.playerId = playerId;
     }
 
-    public void addDiscoveredBiome(Identifier biomeId) {
-        discoveredBiomes.add(biomeId);
+    /** @return true if the biome was not already recorded */
+    public boolean addDiscoveredBiome(Identifier biomeId) {
+        return discoveredBiomes.add(biomeId);
     }
 
-    public void addDiscoveredNetherBiome(Identifier biomeId) {
-        discoveredNetherBiomes.add(biomeId);
+    /** @return true if the biome was not already recorded */
+    public boolean addDiscoveredNetherBiome(Identifier biomeId) {
+        return discoveredNetherBiomes.add(biomeId);
     }
 
     public Set<Identifier> getDiscoveredBiomes() {
