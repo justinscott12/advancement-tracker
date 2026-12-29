@@ -1,12 +1,15 @@
 package com.advancementTracker.manager;
 
 import com.advancementTracker.AdvancementTrackerMod;
+import com.advancementTracker.data.AdvancementRequirements;
 import com.advancementTracker.data.PlayerTrackingData;
 import net.fabricmc.fabric.api.event.player.UseBlockCallback;
-import net.fabricmc.fabric.api.event.player.UseItemCallback;
 import net.fabricmc.fabric.api.event.player.UseEntityCallback;
 import net.fabricmc.fabric.api.entity.event.v1.ServerEntityCombatEvents;
 import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
+import net.minecraft.advancements.AdvancementHolder;
+import net.minecraft.advancements.AdvancementProgress;
+import net.minecraft.advancements.CriterionProgress;
 import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -37,6 +40,10 @@ import com.advancementTracker.network.AdvancementTrackerNetworking;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.*;
 
 public class AdvancementTrackingManager {
@@ -60,6 +67,12 @@ public class AdvancementTrackingManager {
         loadData();
     }
 
+    // Save alongside vanilla world saves (autosave, /save-all, pause menu) so a
+    // crash or killed server doesn't lose everything since launch.
+    public static void onWorldSave(MinecraftServer minecraftServer, boolean flush, boolean force) {
+        saveData();
+    }
+
     public static void onServerStop(MinecraftServer minecraftServer) {
         saveData();
         // Clear in-memory state so it doesn't leak into the next world loaded
@@ -70,17 +83,8 @@ public class AdvancementTrackingManager {
     }
 
     private static void registerEventListeners() {
-        // Item use events (for food consumption)
-        UseItemCallback.EVENT.register((player, world, hand) -> {
-            ItemStack stack = player.getItemInHand(hand);
-            if (stack.has(DataComponents.FOOD) && player instanceof ServerPlayer serverPlayer) {
-                PlayerTrackingData data = getOrCreatePlayerData(serverPlayer.getUUID());
-                data.addEatenFood(stack.getItem());
-                AdvancementTrackerMod.LOGGER.debug("Player {} ate {}", serverPlayer.getName().getString(),
-                        BuiltInRegistries.ITEM.getKey(stack.getItem()));
-            }
-            return InteractionResult.PASS;
-        });
+        // Food is recorded from ConsumeItemTriggerMixin (vanilla's consume_item trigger),
+        // so only food that was actually eaten counts.
 
         // Block use events (for cake consumption)
         UseBlockCallback.EVENT.register((player, world, hand, blockHitResult) -> {
@@ -88,7 +92,9 @@ public class AdvancementTrackingManager {
                 var blockState = world.getBlockState(blockHitResult.getBlockPos());
                 if (blockState.getBlock() == Blocks.CAKE) {
                     PlayerTrackingData data = getOrCreatePlayerData(serverPlayer.getUUID());
-                    data.addEatenFood(net.minecraft.world.item.Items.CAKE);
+                    if (data.addEatenFood(net.minecraft.world.item.Items.CAKE)) {
+                        updateAndSyncPlayerData(serverPlayer, data);
+                    }
                     AdvancementTrackerMod.LOGGER.debug("Player {} ate cake", serverPlayer.getName().getString());
                 }
             }
@@ -110,7 +116,9 @@ public class AdvancementTrackingManager {
         ServerEntityCombatEvents.AFTER_KILLED_OTHER_ENTITY.register((world, entity, killedEntity, damageSource) -> {
             if (entity instanceof ServerPlayer player && killedEntity instanceof LivingEntity) {
                 PlayerTrackingData data = getOrCreatePlayerData(player.getUUID());
-                data.addKilledMob(killedEntity.getType());
+                if (data.addKilledMob(killedEntity.getType())) {
+                    updateAndSyncPlayerData(player, data);
+                }
                 AdvancementTrackerMod.LOGGER.debug("Player {} killed {}", player.getName().getString(),
                     BuiltInRegistries.ENTITY_TYPE.getKey(killedEntity.getType()));
             }
@@ -131,13 +139,26 @@ public class AdvancementTrackingManager {
     }
 
     // Called from mixins
+    public static void onItemConsumed(ServerPlayer player, ItemStack stack) {
+        if (!stack.has(DataComponents.FOOD)) return;
+        PlayerTrackingData data = getOrCreatePlayerData(player.getUUID());
+        if (data.addEatenFood(stack.getItem())) {
+            updateAndSyncPlayerData(player, data);
+        }
+        AdvancementTrackerMod.LOGGER.debug("Player {} ate {}", player.getName().getString(),
+                BuiltInRegistries.ITEM.getKey(stack.getItem()));
+    }
+
     public static void onBiomeDiscovered(ServerPlayer player, Identifier biomeId) {
         PlayerTrackingData data = getOrCreatePlayerData(player.getUUID());
-        data.addDiscoveredBiome(biomeId);
+        boolean changed = data.addDiscoveredBiome(biomeId);
 
         if (isNetherBiome(biomeId)) {
-            data.addDiscoveredNetherBiome(biomeId);
+            changed |= data.addDiscoveredNetherBiome(biomeId);
         }
+
+        // Called every second per player; only sync when something is new.
+        if (!changed) return;
 
         updateAndSyncPlayerData(player, data);
 
@@ -202,6 +223,30 @@ public class AdvancementTrackingManager {
         );
     }
 
+    /**
+     * Copy the player's vanilla progress for every tracked advancement into {@code data}.
+     * This is what makes progress from before the mod was installed show up: the mod's
+     * own event tracking only sees what happens while it is loaded.
+     */
+    public static void refreshVanillaProgress(ServerPlayer player, PlayerTrackingData data) {
+        MinecraftServer srv = server;
+        if (srv == null) return;
+
+        for (AdvancementRequirements.Category category : AdvancementRequirements.Category.values()) {
+            AdvancementHolder holder = srv.getAdvancements().get(category.advancementId());
+            if (holder == null) continue; // removed by a datapack
+
+            AdvancementProgress progress = player.getAdvancements().getOrStartProgress(holder);
+            List<String> required = new ArrayList<>(holder.value().criteria().keySet());
+            Set<String> done = new HashSet<>();
+            for (String name : required) {
+                CriterionProgress criterion = progress.getCriterion(name);
+                if (criterion != null && criterion.isDone()) done.add(name);
+            }
+            data.setVanillaProgress(category.advancementPath, required, done);
+        }
+    }
+
     public static PlayerTrackingData getPlayerData(UUID playerId) {
         return playerData.get(playerId);
     }
@@ -219,7 +264,16 @@ public class AdvancementTrackingManager {
 
             rootNbt.put("Players", playersNbt);
 
-            NbtIo.writeCompressed(rootNbt, dataFile.toPath());
+            // Write to a temp file and move it into place, so a crash mid-write
+            // (more likely now that we save on every autosave) can't corrupt the data.
+            Path target = dataFile.toPath();
+            Path tmp = target.resolveSibling(target.getFileName() + ".tmp");
+            NbtIo.writeCompressed(rootNbt, tmp);
+            try {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
 
             AdvancementTrackerMod.LOGGER.info("Saved advancement tracking data for {} players", playerData.size());
         } catch (IOException e) {

@@ -27,6 +27,8 @@ public class AdvancementTrackerMod implements ModInitializer {
         // Register server lifecycle events
         ServerLifecycleEvents.SERVER_STARTED.register(AdvancementTrackingManager::onServerStart);
 
+        ServerLifecycleEvents.AFTER_SAVE.register(AdvancementTrackingManager::onWorldSave);
+
         ServerLifecycleEvents.SERVER_STOPPING.register(AdvancementTrackingManager::onServerStop);
     }
 
